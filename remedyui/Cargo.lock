@@ -918,6 +918,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-channel"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3028,6 +3037,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ordered-channel"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95be4d57809897b5a7539fc15a7dfe0e84141bc3dfaa2e9b1b27caa90acf61ab"
+dependencies = [
+ "crossbeam-channel",
+]
+
+[[package]]
 name = "ordered-float"
 version = "5.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3600,7 +3618,8 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "remedy-ui"
-version = "1.0.0-rc.1"
+version = "1.3.1"
+source = "git+https://github.com/AhmiDarrow/RemedyUI?tag=v1.3.1#91a63ef825cf326bcdc768739f54efbb655ac869"
 dependencies = [
  "remedy-ui-core",
  "remedy-ui-engine",
@@ -3615,7 +3634,8 @@ dependencies = [
 
 [[package]]
 name = "remedy-ui-core"
-version = "1.0.0-rc.1"
+version = "1.3.1"
+source = "git+https://github.com/AhmiDarrow/RemedyUI?tag=v1.3.1#91a63ef825cf326bcdc768739f54efbb655ac869"
 dependencies = [
  "accesskit",
  "cpu-time",
@@ -3632,7 +3652,8 @@ dependencies = [
 
 [[package]]
 name = "remedy-ui-engine"
-version = "1.0.0-rc.1"
+version = "1.3.1"
+source = "git+https://github.com/AhmiDarrow/RemedyUI?tag=v1.3.1#91a63ef825cf326bcdc768739f54efbb655ac869"
 dependencies = [
  "ash",
  "fluent-bundle",
@@ -3657,18 +3678,21 @@ dependencies = [
 
 [[package]]
 name = "remedy-ui-fonts"
-version = "1.0.0-rc.1"
+version = "1.3.1"
+source = "git+https://github.com/AhmiDarrow/RemedyUI?tag=v1.3.1#91a63ef825cf326bcdc768739f54efbb655ac869"
 
 [[package]]
 name = "remedy-ui-fonts-cjk"
-version = "1.0.0-rc.1"
+version = "1.3.1"
+source = "git+https://github.com/AhmiDarrow/RemedyUI?tag=v1.3.1#91a63ef825cf326bcdc768739f54efbb655ac869"
 dependencies = [
  "remedy-ui-fonts",
 ]
 
 [[package]]
 name = "remedy-ui-macros"
-version = "1.0.0-rc.1"
+version = "1.3.1"
+source = "git+https://github.com/AhmiDarrow/RemedyUI?tag=v1.3.1#91a63ef825cf326bcdc768739f54efbb655ac869"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -3678,7 +3702,8 @@ dependencies = [
 
 [[package]]
 name = "remedy-ui-media"
-version = "1.0.0-rc.1"
+version = "1.3.1"
+source = "git+https://github.com/AhmiDarrow/RemedyUI?tag=v1.3.1#91a63ef825cf326bcdc768739f54efbb655ac869"
 dependencies = [
  "image",
  "js-sys",
@@ -3693,7 +3718,8 @@ dependencies = [
 
 [[package]]
 name = "remedy-ui-platform"
-version = "1.0.0-rc.1"
+version = "1.3.1"
+source = "git+https://github.com/AhmiDarrow/RemedyUI?tag=v1.3.1#91a63ef825cf326bcdc768739f54efbb655ac869"
 dependencies = [
  "accesskit_android",
  "accesskit_winit",
@@ -3744,7 +3770,8 @@ dependencies = [
 
 [[package]]
 name = "remedy-ui-text"
-version = "1.0.0-rc.1"
+version = "1.3.1"
+source = "git+https://github.com/AhmiDarrow/RemedyUI?tag=v1.3.1#91a63ef825cf326bcdc768739f54efbb655ac869"
 dependencies = [
  "fontique",
  "icu_normalizer",
@@ -3764,7 +3791,8 @@ dependencies = [
 
 [[package]]
 name = "remedy-ui-widgets"
-version = "1.0.0-rc.1"
+version = "1.3.1"
+source = "git+https://github.com/AhmiDarrow/RemedyUI?tag=v1.3.1#91a63ef825cf326bcdc768739f54efbb655ac869"
 dependencies = [
  "base64 0.23.1",
  "minisign-verify",
@@ -3787,13 +3815,17 @@ dependencies = [
 
 [[package]]
 name = "remedy-vello-cpu"
-version = "0.4.0"
+version = "0.4.1"
+source = "git+https://github.com/AhmiDarrow/RemedyUI?tag=v1.3.1#91a63ef825cf326bcdc768739f54efbb655ac869"
 dependencies = [
  "bytemuck",
+ "crossbeam-channel",
  "fearless_simd",
  "fearless_simd_macros",
  "glifo",
  "hashbrown 0.17.1",
+ "ordered-channel",
+ "thread_local",
  "vello_common",
 ]
 
@@ -4019,7 +4051,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "secretsticky"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -4480,6 +4512,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "thread_local"
+version = "1.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
+dependencies = [
+ "cfg-if",
 ]
 
 [[package]]

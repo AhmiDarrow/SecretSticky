@@ -79,7 +79,7 @@ That installs `~/.local/bin/SecretSticky`, a menu entry and the icon; open Secre
 
 ### From source
 
-SecretSticky 1.0 and later is the Rust app in `remedyui/`, built on RemedyUI, Ahmi Darrow's UI engine. RemedyUI is not public yet, so building from source needs a checkout of it: `remedyui/Cargo.toml` finds it in a `Projects/RemedyUI` folder next to the `SecretSticky` folder.
+SecretSticky 1.0 and later is the Rust app in `remedyui/`, built on RemedyUI, Ahmi Darrow's UI engine. Cargo fetches the pinned RemedyUI release from GitHub.
 
 ```bash
 cd SecretSticky/remedyui
