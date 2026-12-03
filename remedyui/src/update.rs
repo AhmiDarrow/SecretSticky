@@ -127,7 +127,9 @@ fn poll(st: &St, up_: &Rc<Updater>, progress: Arc<(AtomicU64, AtomicU64)>) {
 fn restart(st: &St, up_: &Rc<Updater>) {
     let Some(file) = up_.file.borrow().clone() else { return };
     // Save and lock first: the installer replaces this program.
-    crate::state::lock_all(st);
+    if !crate::state::try_lock(st) {
+        return;
+    }
     match up::apply(&file, &(ASSET.1)()) {
         Ok(()) => crate::state::quit(st),
         Err(e) => up_.state.set(UpdateState::Failed(e.to_string())),

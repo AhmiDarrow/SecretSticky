@@ -241,6 +241,8 @@ pub struct Vault {
     /// Set when an idle lock happened inside a vault call (no UI teardown yet),
     /// so the app layer can still close stickies and raise the unlock screen.
     idle_lock_needs_ui: bool,
+    /// The in-memory encrypted vault has a note change that still needs a disk write.
+    note_save_pending: bool,
 }
 
 /// `--home <dir>` or `--home=<dir>` from process arguments.
@@ -347,6 +349,7 @@ impl Vault {
             file,
             session: None,
             idle_lock_needs_ui: false,
+            note_save_pending: false,
         })
     }
 
@@ -434,11 +437,25 @@ impl Vault {
         self.idle_lock_needs_ui = false;
     }
 
+    /// Gives the UI a chance to flush edits before it immediately drops the session.
+    pub(crate) fn prepare_idle_lock(&mut self) {
+        if let Some(session) = &mut self.session {
+            session.last_activity = Instant::now();
+        }
+    }
+
+    pub(crate) fn retry_pending_note_save(&mut self) -> AppResult<()> {
+        if self.note_save_pending {
+            self.persist()?;
+        }
+        Ok(())
+    }
+
     /// Write vault to disk via temp + replace.
     ///
     /// Never truncates the live `vault.json` in place: a failed write must not
     /// destroy the previous good file (update / crash safety for saved stickies).
-    fn persist(&self) -> AppResult<()> {
+    fn persist(&mut self) -> AppResult<()> {
         let file = self.file.as_ref().ok_or(AppError::NotInitialized)?;
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
@@ -463,6 +480,7 @@ impl Vault {
             let _ = fs::copy(&self.path, &bak);
         }
         replace_file(&tmp, &self.path)?;
+        self.note_save_pending = false;
         Ok(())
     }
 
@@ -505,14 +523,7 @@ impl Vault {
         }
         file.notes
             .sort_by_key(|n| std::cmp::Reverse(n.meta.updated_at));
-        self.persist()?;
-        self.touch();
-        Ok(())
-    }
-
-    fn remove_note_from_file(&mut self, id: &str) -> AppResult<()> {
-        let file = self.file.as_mut().ok_or(AppError::NotInitialized)?;
-        file.notes.retain(|n| n.meta.id != id);
+        self.note_save_pending = true;
         self.persist()?;
         self.touch();
         Ok(())
@@ -758,7 +769,17 @@ impl Vault {
             session.notes.insert(id.clone(), (meta, plain));
             session.last_activity = Instant::now();
         }
-        self.persist_one_note(&id)?;
+        let pending = self.note_save_pending;
+        if let Err(e) = self.persist_one_note(&id) {
+            if let Some(session) = &mut self.session {
+                session.notes.remove(&id);
+            }
+            if let Some(file) = &mut self.file {
+                file.notes.retain(|note| note.meta.id != id);
+            }
+            self.note_save_pending = pending;
+            return Err(e);
+        }
         self.get_note(&id)
     }
 
@@ -811,19 +832,31 @@ impl Vault {
     }
 
     pub fn delete_note(&mut self, id: &str) -> AppResult<()> {
-        {
-            let session = self.require_session()?;
-            let removed = session.notes.remove(id);
-            if removed.is_none() {
-                return Err(AppError::NoteNotFound);
+        if !self.require_session()?.notes.contains_key(id) {
+            return Err(AppError::NoteNotFound);
+        }
+        let file = self.file.as_mut().ok_or(AppError::NotInitialized)?;
+        let position = file
+            .notes
+            .iter()
+            .position(|note| note.meta.id == id)
+            .ok_or(AppError::NoteNotFound)?;
+        let encrypted = file.notes.remove(position);
+        if let Err(e) = self.persist() {
+            if let Some(file) = &mut self.file {
+                file.notes.insert(position, encrypted);
             }
-            if let Some((_, mut plain)) = removed {
+            return Err(e);
+        }
+
+        if let Some(session) = &mut self.session {
+            if let Some((_, mut plain)) = session.notes.remove(id) {
                 plain.title.zeroize();
                 plain.body.zeroize();
             }
             session.last_activity = Instant::now();
         }
-        self.remove_note_from_file(id)
+        Ok(())
     }
 
     pub fn set_idle_lock_secs(&mut self, secs: u64) -> AppResult<()> {
@@ -1341,6 +1374,50 @@ mod tests {
     /// Stand-in for "app update then reopen": process drops Vault, opens same
     /// vault.json path, unlocks with same password — note bodies must be intact.
     /// Invariant: updates must NEVER corrupt saved stickies (SECURITY.md).
+    #[test]
+    fn failed_write_can_be_retried_after_lock_and_preserves_a_failed_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.json");
+        let blocked_temp = path.with_extension("json.tmp");
+        let password = "test vault password";
+        let mut vault = Vault::open_path(path.clone()).unwrap();
+        vault.setup(password).unwrap();
+        let id = vault.create_note(None).unwrap().id;
+
+        fs::create_dir(&blocked_temp).unwrap();
+        assert!(vault
+            .update_note(
+                &id,
+                Some("pending edit".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None
+            )
+            .is_err());
+        assert!(vault.delete_note(&id).is_err());
+        assert_eq!(vault.get_note(&id).unwrap().title, "pending edit");
+
+        vault.lock();
+        assert!(!vault.status().unlocked);
+        fs::remove_dir(&blocked_temp).unwrap();
+        vault.retry_pending_note_save().unwrap();
+
+        let mut reopened = Vault::open_path(path.clone()).unwrap();
+        reopened.unlock(password).unwrap();
+        assert_eq!(reopened.get_note(&id).unwrap().title, "pending edit");
+        reopened.delete_note(&id).unwrap();
+        let mut reopened = Vault::open_path(path).unwrap();
+        reopened.unlock(password).unwrap();
+        assert!(matches!(
+            reopened.get_note(&id),
+            Err(AppError::NoteNotFound)
+        ));
+    }
+
     #[test]
     fn single_note_persist_survives_reload() {
         let dir = tempdir().unwrap();

@@ -58,7 +58,7 @@ pub fn color_name(lang: Lang, c: &NoteColor) -> String {
 pub struct OpenNote {
     pub window: Window,
     /// Writes any unsaved edits now.
-    pub flush: Rc<dyn Fn()>,
+    pub flush: Rc<dyn Fn() -> bool>,
 }
 
 /// Everything the windows share. Lives as long as the app.
@@ -267,7 +267,7 @@ pub fn start_at(app: &App, vault_path: Option<std::path::PathBuf>) -> St {
         }
     });
     let s = st.clone();
-    app.idle_lock(None, move || lock_all(&s));
+    app.idle_lock(None, move || lock_after_idle(&s));
     st
 }
 
@@ -291,6 +291,7 @@ pub fn refresh(st: &St) {
     };
     st.screen.set_if_changed(screen);
     if status.unlocked {
+        retry_pending_note_save(st);
         reload_notes(st);
         st.app.set_idle_timeout(idle_timeout(status.idle_lock_secs));
     } else {
@@ -319,7 +320,7 @@ pub fn checked<T>(st: &St, r: AppResult<T>) -> Option<T> {
     match r {
         Ok(v) => Some(v),
         Err(AppError::Locked) => {
-            lock_all(st);
+            lock_after_idle(st);
             None
         }
         Err(e) => {
@@ -329,16 +330,59 @@ pub fn checked<T>(st: &St, r: AppResult<T>) -> Option<T> {
     }
 }
 
-/// Locks the vault: saves open notes, closes them, forgets the key and shows the unlock
-/// screen.
+/// Locks the vault after saving all open notes.
 pub fn lock_all(st: &St) {
+    try_lock(st);
+}
+
+/// Attempts an explicit lock. Callers that quit or restart must wait for a successful save.
+pub fn try_lock(st: &St) -> bool {
+    lock_notes(st, false)
+}
+
+/// Idle lock still clears the key on a disk error. The encrypted edit can be retried later.
+pub fn lock_after_idle(st: &St) {
+    lock_notes(st, true);
+}
+
+fn save_open_notes(st: &St) -> bool {
+    let flushes: Vec<_> = st.open.borrow().values().map(|n| n.flush.clone()).collect();
+    let mut saved = true;
+    for flush in flushes {
+        saved = flush() && saved;
+    }
+    saved
+}
+
+fn retry_pending_note_save(st: &St) -> bool {
+    if st.vault.is_none() {
+        return true;
+    }
+    match st.with(Vault::retry_pending_note_save) {
+        Ok(()) => true,
+        Err(e) => {
+            st.error.set(Some(e.into()));
+            false
+        }
+    }
+}
+
+fn lock_notes(st: &St, idle: bool) -> bool {
     if st.locking.replace(true) {
-        return;
+        return false;
+    }
+    if idle {
+        let _ = st.with(|v| {
+            v.prepare_idle_lock();
+            Ok(())
+        });
+    }
+    let saved = save_open_notes(st) && (idle || retry_pending_note_save(st));
+    if !saved && !idle && st.with(|v| Ok(v.status().unlocked)).unwrap_or(false) {
+        st.locking.set(false);
+        return false;
     }
     let open: Vec<OpenNote> = st.open.borrow_mut().drain().map(|(_, n)| n).collect();
-    for n in &open {
-        (n.flush)();
-    }
     let _ = st.with(|v| {
         v.lock();
         Ok(())
@@ -352,13 +396,14 @@ pub fn lock_all(st: &St) {
     st.locking.set(false);
     refresh(st);
     show_manager(st);
+    saved
 }
 
 /// Saves open notes, clears a copied secret and quits (the tray stays until then).
 pub fn quit(st: &St) {
-    let flushes: Vec<_> = st.open.borrow().values().map(|n| n.flush.clone()).collect();
-    for f in flushes {
-        f();
+    if !save_open_notes(st) || !retry_pending_note_save(st) {
+        show_manager(st);
+        return;
     }
     st.app.clear_secret();
     st.app.quit();
@@ -417,13 +462,13 @@ pub fn new_note(st: &St, color: NoteColor) {
     }
 }
 
-/// Deletes a note, closing its window without saving.
+/// Deletes a note and closes its window after the vault write succeeds.
 pub fn delete_note(st: &St, id: &str) {
-    let open = st.open.borrow_mut().remove(id);
-    if let Some(n) = open {
-        n.window.close();
-    }
     if checked(st, st.with(|v| v.delete_note(id))).is_some() {
+        let open = st.open.borrow_mut().remove(id);
+        if let Some(n) = open {
+            n.window.close();
+        }
         reload_notes(st);
     }
 }

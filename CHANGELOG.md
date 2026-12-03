@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.8] — 2026-12-03
+
+- Keep note edits available for retry when saving fails, and wait for them to save before closing or restarting.
+- Keep a note and its editor open if deletion could not be saved.
+
 ## [1.0.7] — 2026-11-29
 
 - Updated to RemedyUI 1.3.1.

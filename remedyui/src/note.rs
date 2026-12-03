@@ -17,7 +17,7 @@ use remedy_ui::a11y::{Action, Role, Semantics};
 use remedy_ui::widgets::{self as w, Icon};
 use zeroize::Zeroizing;
 
-use crate::state::{self, COLORS, Debounce, OpenNote, St, checked, fill, ink, is_dark, window_title};
+use crate::state::{self, COLORS, Debounce, OpenNote, St, fill, ink, is_dark, window_title};
 use crate::vault::{NOTE_DEFAULT_HEIGHT, NOTE_MAX_SIZE, NOTE_MIN_HEIGHT, NOTE_MIN_WIDTH, NoteColor, NoteDto};
 
 /// How long typing pauses before a save.
@@ -39,7 +39,7 @@ struct Found {
 }
 
 /// Edits not yet written to the vault.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Pending {
     title: Option<Zeroizing<String>>,
     body: Option<Zeroizing<String>>,
@@ -100,14 +100,13 @@ pub fn open(st: &St, dto: NoteDto) {
     let window_slot: Rc<RefCell<Option<remedy_ui::Window>>> = Rc::default();
 
     // Writes the pending edits; the manager's list and the title bar follow.
-    let flush: Rc<dyn Fn()> = {
+    let flush: Rc<dyn Fn() -> bool> = {
         let (st, pending, id, debounce, slot) = (st.clone(), pending.clone(), id.clone(), debounce.clone(), window_slot.clone());
         Rc::new(move || {
             debounce.cancel();
-            let p = std::mem::take(&mut *pending.borrow_mut());
+            let p = pending.borrow().clone();
             if p.is_empty() {
-                saved.set_if_changed(true);
-                return;
+                return true;
             }
             let list_changed = p.title.is_some() || p.color.is_some();
             let take = |z: Option<Zeroizing<String>>| z.map(|mut z| std::mem::take(&mut *z));
@@ -118,18 +117,28 @@ pub fn open(st: &St, dto: NoteDto) {
             let r = st.with(|v| v.update_note(&id, take(p.title), take(p.body), p.color, x, y, wd, ht, p.pinned));
             match r {
                 Ok(note) => {
+                    *pending.borrow_mut() = Pending::default();
                     saved.set_if_changed(true);
                     if let Some(win) = slot.borrow().as_ref() {
                         win.set_title(remedy_ui::reactive::untrack(|| window_title(lang, &note.title)));
                     }
+                    if status.get_untracked().ok().flatten().is_some_and(|(error, _)| error) {
+                        status.set(None);
+                    }
                     if list_changed {
                         state::reload_notes(&st);
                     }
+                    true
                 }
                 Err(crate::error::AppError::Locked) => {
-                    let _ = checked(&st, Err::<(), _>(crate::error::AppError::Locked));
+                    state::lock_after_idle(&st);
+                    false
                 }
-                Err(e) => status.set(Some((true, e.to_string()))),
+                Err(e) => {
+                    status.set(Some((true, e.to_string())));
+                    st.error.set(Some(e.into()));
+                    false
+                }
             }
         })
     };
@@ -138,7 +147,9 @@ pub fn open(st: &St, dto: NoteDto) {
         Rc::new(move || {
             saved.set_if_changed(false);
             let f = flush.clone();
-            debounce.call(&app, SAVE_DELAY, move || f());
+            debounce.call(&app, SAVE_DELAY, move || {
+                f();
+            });
         })
     };
 
@@ -391,8 +402,9 @@ pub fn open(st: &St, dto: NoteDto) {
                 Icon::Close,
                 "note.close",
                 Box::new(move || {
-                    closing_flush();
-                    closing_win.close();
+                    if closing_flush() {
+                        closing_win.close();
+                    }
                 }),
             ));
         let mover = win.clone();
@@ -563,8 +575,9 @@ pub fn open(st: &St, dto: NoteDto) {
                 } else if key("s") {
                     flush();
                 } else if key("w") {
-                    flush();
-                    win.close();
+                    if flush() {
+                        win.close();
+                    }
                 } else if key("l") {
                     state::lock_all(&st);
                 } else {
@@ -600,13 +613,9 @@ pub fn open(st: &St, dto: NoteDto) {
     }
     {
         let (st, id, flush) = (st.clone(), id.clone(), flush.clone());
-        // Closed by the user: save. Lock and delete take the note out of `open` first (lock
-        // has saved already; a deleted note has nothing to save to).
+        window.on_close_request(move |_| flush());
         window.on_closed(move || {
-            let was_open = st.open.borrow_mut().remove(&id).is_some();
-            if was_open {
-                flush();
-            }
+            st.open.borrow_mut().remove(&id);
         });
     }
     st.open.borrow_mut().insert(id, OpenNote { window, flush });
