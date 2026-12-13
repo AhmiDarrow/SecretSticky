@@ -308,7 +308,10 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
     }
     #[cfg(not(unix))]
     {
@@ -1533,7 +1536,17 @@ mod tests {
         fs::remove_dir(&blocked_temp).unwrap();
         // A later save writes the whole header: it must still be the old password's.
         vault
-            .update_note(&id, Some("later".into()), None, None, None, None, None, None, None)
+            .update_note(
+                &id,
+                Some("later".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
             .unwrap();
 
         let mut reopened = Vault::open_path(path).unwrap();
