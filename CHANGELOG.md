@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.9] — 2026-12-13
+
+- If the vault cannot be saved while you create it, nothing is half-made: you can try again, and the recovery key is shown once the vault is saved.
+- If a new password or auto-lock time cannot be saved, the old one stays in effect, so a later note save cannot switch your password without you knowing.
+- On Linux the vault and its backup are readable by your user only, and saves are flushed to disk more thoroughly.
+- An update that has to wait for a note to save goes back to **Install & restart** instead of staying on "Installing…", and the manager says why.
+- Copies of note text made while saving, opening, copying and searching are wiped from memory after use.
+- Deleting a note right after typing in it no longer shows a "That note could not be found" error.
+- A note's save errors are shown in your language, and the manager stops showing a save error once the note saves again.
+- Changing the password: a new password that is too short or does not match no longer clears the current password.
+
 ## [1.0.8] — 2026-12-03
 
 - Keep note edits available for retry when saving fails, and wait for them to save before closing or restarting.
