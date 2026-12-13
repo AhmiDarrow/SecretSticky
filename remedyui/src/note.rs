@@ -15,7 +15,7 @@ use remedy_ui::style::{States, StylePatch};
 use remedy_ui::view::{Align, Decoration};
 use remedy_ui::a11y::{Action, Role, Semantics};
 use remedy_ui::widgets::{self as w, Icon};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::state::{self, COLORS, Debounce, OpenNote, St, fill, ink, is_dark, window_title};
 use crate::vault::{NOTE_DEFAULT_HEIGHT, NOTE_MAX_SIZE, NOTE_MIN_HEIGHT, NOTE_MIN_WIDTH, NoteColor, NoteDto};
@@ -74,7 +74,7 @@ pub fn placement(dto: &NoteDto) -> (f64, f64, f64, f64) {
 }
 
 /// Opens the window for `dto`.
-pub fn open(st: &St, dto: NoteDto) {
+pub fn open(st: &St, mut dto: NoteDto) {
     let id = dto.id.clone();
     let (x, y, width, height) = placement(&dto);
     let lang = st.lang;
@@ -116,12 +116,15 @@ pub fn open(st: &St, dto: NoteDto) {
             };
             let r = st.with(|v| v.update_note(&id, take(p.title), take(p.body), p.color, x, y, wd, ht, p.pinned));
             match r {
-                Ok(note) => {
+                Ok(mut note) => {
                     *pending.borrow_mut() = Pending::default();
                     saved.set_if_changed(true);
                     if let Some(win) = slot.borrow().as_ref() {
                         win.set_title(remedy_ui::reactive::untrack(|| window_title(lang, &note.title)));
                     }
+                    // The vault's copy of the saved text is not kept around in memory.
+                    note.title.zeroize();
+                    note.body.zeroize();
                     if status.get_untracked().ok().flatten().is_some_and(|(error, _)| error) {
                         status.set(None);
                     }
@@ -154,8 +157,9 @@ pub fn open(st: &St, dto: NoteDto) {
     };
 
     let (st2, flush2, schedule2, pending2) = (st.clone(), flush.clone(), schedule.clone(), pending.clone());
-    let body_text = Zeroizing::new(dto.body.clone());
-    let title_text = Zeroizing::new(dto.title.clone());
+    // The text moves into wiped buffers: no second plaintext copy is left behind.
+    let body_text = Zeroizing::new(std::mem::take(&mut dto.body));
+    let title_text = Zeroizing::new(std::mem::take(&mut dto.title));
     drop(dto);
     let window = st.app.open(spec, move |ui, win| {
         let st = st2;
@@ -380,10 +384,10 @@ pub fn open(st: &St, dto: NoteDto) {
                 "note.copyTitle",
                 Box::new(move || {
                     let range = body.selection();
-                    let text = body.value();
+                    let text = Zeroizing::new(body.value());
                     match text.get(range.clone()).filter(|s| !s.is_empty()) {
                         Some(sel) => copy_out(sel.to_owned(), &l.t("note.copiedSelection")),
-                        None => copy_out(text, &l.t("note.copiedBody")),
+                        None => copy_out((*text).clone(), &l.t("note.copiedBody")),
                     }
                 }),
             )

@@ -128,6 +128,13 @@ fn restart(st: &St, up_: &Rc<Updater>) {
     let Some(file) = up_.file.borrow().clone() else { return };
     // Save and lock first: the installer replaces this program.
     if !crate::state::try_lock(st) {
+        // A note could not be saved: nothing is installed, and the update can be tried
+        // again once the save goes through (the manager says why).
+        match up_.release.borrow().clone() {
+            Some(rel) => up_.state.set(UpdateState::Available(rel)),
+            None => up_.state.set(UpdateState::Idle),
+        }
+        crate::state::show_manager(st);
         return;
     }
     match up::apply(&file, &(ASSET.1)()) {
