@@ -796,15 +796,21 @@ fn password(st: &St, ui: &Ui, panel: Signal<Panel>) -> El {
             if busy.get_untracked().unwrap_or(false) {
                 return;
             }
-            let (c, n, a) = (current.take_secret(), new.take_secret(), again.take_secret());
+            // The current password is taken last: a new password that is too short or
+            // typed differently twice does not make the person type the current one again.
+            let (n, a) = (new.take_secret(), again.take_secret());
             if n.expose().chars().count() < MIN_PASSWORD {
                 msg.set(Some(Msg::key("password.errShort")));
+                new.el().focus();
                 return;
             }
             if n.expose() != a.expose() {
                 msg.set(Some(Msg::key("password.errMismatch")));
+                new.el().focus();
                 return;
             }
+            let c = current.take_secret();
+            msg.set(None);
             let Some(vault) = st.shared() else { return };
             busy.set(true);
             st.busy.set(true);
