@@ -12,7 +12,7 @@ use remedy_ui::view::{Align, Justify};
 use remedy_ui::{El, TextField, Ui, Window, WindowSpec};
 use remedy_ui::a11y::{Action, Role, Semantics};
 use remedy_ui::widgets::{self as w, DialogButton};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::AppResult;
 use crate::lang::{LOCALES, Lang, Msg};
@@ -71,10 +71,20 @@ fn matching(st: &St, all: Vec<Preview>, query: &str) -> Vec<Preview> {
     if query.is_empty() {
         return all;
     }
-    // The texts are read from the unlocked vault for this search and dropped after it.
+    // The texts are read from the unlocked vault for this search and wiped after it.
     let in_text: std::collections::HashSet<String> = st
         .with(|v| v.list_notes())
-        .map(|notes| notes.into_iter().filter(|n| crate::find::contains(&n.body, query)).map(|n| n.id).collect())
+        .map(|notes| {
+            notes
+                .into_iter()
+                .filter_map(|mut n| {
+                    let hit = crate::find::contains(&n.body, query);
+                    n.body.zeroize();
+                    n.title.zeroize();
+                    hit.then_some(n.id)
+                })
+                .collect()
+        })
         .unwrap_or_default();
     all.into_iter().filter(|p| crate::find::contains(&p.title, query) || in_text.contains(&p.id)).collect()
 }
@@ -786,15 +796,21 @@ fn password(st: &St, ui: &Ui, panel: Signal<Panel>) -> El {
             if busy.get_untracked().unwrap_or(false) {
                 return;
             }
-            let (c, n, a) = (current.take_secret(), new.take_secret(), again.take_secret());
+            // The current password is taken last: a new password that is too short or
+            // typed differently twice does not make the person type the current one again.
+            let (n, a) = (new.take_secret(), again.take_secret());
             if n.expose().chars().count() < MIN_PASSWORD {
                 msg.set(Some(Msg::key("password.errShort")));
+                new.el().focus();
                 return;
             }
             if n.expose() != a.expose() {
                 msg.set(Some(Msg::key("password.errMismatch")));
+                new.el().focus();
                 return;
             }
+            let c = current.take_secret();
+            msg.set(None);
             let Some(vault) = st.shared() else { return };
             busy.set(true);
             st.busy.set(true);

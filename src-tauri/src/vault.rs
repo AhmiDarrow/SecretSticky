@@ -292,14 +292,71 @@ fn configured_home() -> Option<PathBuf> {
 
 fn resolve_data_dir() -> AppResult<PathBuf> {
     if let Some(home) = configured_home() {
-        fs::create_dir_all(&home)?;
+        create_private_dir(&home)?;
         return Ok(home);
     }
     let dir = dirs::data_dir()
         .ok_or_else(|| AppError::Message("cannot resolve app data dir".into()))?
         .join("SecretSticky");
-    fs::create_dir_all(&dir)?;
+    create_private_dir(&dir)?;
     Ok(dir)
+}
+
+/// Creates the data folder (and any missing parents). On Unix a folder made here is
+/// readable by its owner only; an existing folder keeps its permissions.
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(dir)
+    }
+}
+
+/// Creates (or truncates) `path` for writing. On Unix it is readable and writable by its
+/// owner only, so the vault that replaces `vault.json` is not left readable by other users.
+fn create_private_file(path: &Path) -> std::io::Result<fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        // A leftover temp file from an older build keeps its mode on open: tighten it.
+        f.set_permissions(fs::Permissions::from_mode(0o600))?;
+        Ok(f)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::File::create(path)
+    }
+}
+
+/// Makes a rename into `path`'s folder durable (POSIX keeps directory entries in the
+/// folder, which needs its own flush). Best effort: the new file is already in place.
+fn sync_parent_dir(path: &Path) {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        let dir = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        if let Ok(d) = fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 impl Vault {
@@ -458,7 +515,7 @@ impl Vault {
     fn persist(&mut self) -> AppResult<()> {
         let file = self.file.as_ref().ok_or(AppError::NotInitialized)?;
         if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
+            create_private_dir(parent)?;
         }
         let tmp = self.path.with_extension("json.tmp");
         let data = serde_json::to_string_pretty(file)?;
@@ -466,7 +523,7 @@ impl Vault {
         // cannot leave a half-written live vault as the only copy.
         {
             use std::io::Write;
-            let mut f = fs::File::create(&tmp)?;
+            let mut f = create_private_file(&tmp)?;
             f.write_all(data.as_bytes())?;
             f.sync_all()?;
         }
@@ -480,6 +537,7 @@ impl Vault {
             let _ = fs::copy(&self.path, &bak);
         }
         replace_file(&tmp, &self.path)?;
+        sync_parent_dir(&self.path);
         self.note_save_pending = false;
         Ok(())
     }
@@ -589,7 +647,13 @@ impl Vault {
             last_activity: Instant::now(),
             has_recovery_key: true,
         });
-        self.persist()?;
+        if let Err(e) = self.persist() {
+            // Nothing reached the disk: stay uninitialized so setup can be tried again,
+            // rather than running an unsaved vault whose recovery key was never shown.
+            self.session = None;
+            self.file = None;
+            return Err(e);
+        }
         Ok(recovery)
     }
 
@@ -862,15 +926,26 @@ impl Vault {
     pub fn set_idle_lock_secs(&mut self, secs: u64) -> AppResult<()> {
         // Sanitize: 0 (off) ..= 12 h ceiling, matching the manager presets.
         let secs = secs.min(MAX_IDLE_LOCK_SECS);
-        {
+        let previous = {
             let session = self.require_session()?;
-            session.idle_lock_secs = secs;
             session.last_activity = Instant::now();
+            std::mem::replace(&mut session.idle_lock_secs, secs)
+        };
+        let previous_file = self
+            .file
+            .as_mut()
+            .map(|f| std::mem::replace(&mut f.header.idle_lock_secs, secs));
+        if let Err(e) = self.persist() {
+            // Keep the setting that is on disk, so a later save does not write this one.
+            if let Some(session) = &mut self.session {
+                session.idle_lock_secs = previous;
+            }
+            if let (Some(f), Some(old)) = (&mut self.file, previous_file) {
+                f.header.idle_lock_secs = old;
+            }
+            return Err(e);
         }
-        if let Some(f) = &mut self.file {
-            f.header.idle_lock_secs = secs;
-        }
-        self.persist()
+        Ok(())
     }
 
     pub fn change_password(&mut self, current: &str, new_password: &str) -> AppResult<()> {
@@ -959,7 +1034,15 @@ impl Vault {
             let session = self.session.as_mut().ok_or(AppError::Locked)?;
             session.last_activity = Instant::now();
         }
-        self.persist()?;
+        if let Err(e) = self.persist() {
+            // The new password did not reach the disk: keep the old one in memory too, so
+            // a later note save cannot switch the password the person was told is unchanged.
+            if let Some(f) = &mut self.file {
+                f.header.verifier_b64 = file.header.verifier_b64;
+                f.header.password_wrapped_key_b64 = file.header.password_wrapped_key_b64;
+            }
+            return Err(e);
+        }
         self.touch();
         Ok(())
     }
@@ -1416,6 +1499,77 @@ mod tests {
             reopened.get_note(&id),
             Err(AppError::NoteNotFound)
         ));
+    }
+
+    #[test]
+    fn failed_setup_save_leaves_the_vault_uninitialized_for_a_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.json");
+        let blocked_temp = path.with_extension("json.tmp");
+        let mut vault = Vault::open_path(path.clone()).unwrap();
+        fs::create_dir(&blocked_temp).unwrap();
+        assert!(vault.setup("test vault password").is_err());
+        let status = vault.status();
+        assert!(!status.initialized && !status.unlocked);
+        assert!(matches!(vault.create_note(None), Err(AppError::Locked)));
+
+        fs::remove_dir(&blocked_temp).unwrap();
+        let recovery = vault.setup("test vault password").unwrap();
+        let mut reopened = Vault::open_path(path).unwrap();
+        reopened.unlock_with_recovery(&recovery).unwrap();
+    }
+
+    #[test]
+    fn failed_password_change_keeps_the_old_password_after_later_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.json");
+        let blocked_temp = path.with_extension("json.tmp");
+        let (old_pw, new_pw) = ("the old vault password", "a brand new vault password");
+        let mut vault = Vault::open_path(path.clone()).unwrap();
+        vault.setup(old_pw).unwrap();
+        let id = vault.create_note(None).unwrap().id;
+
+        fs::create_dir(&blocked_temp).unwrap();
+        assert!(vault.change_password(old_pw, new_pw).is_err());
+        assert!(vault.set_idle_lock_secs(60).is_err());
+        assert_eq!(vault.status().idle_lock_secs, DEFAULT_IDLE_LOCK_SECS);
+        fs::remove_dir(&blocked_temp).unwrap();
+        // A later save writes the whole header: it must still be the old password's.
+        vault
+            .update_note(
+                &id,
+                Some("later".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+
+        let mut reopened = Vault::open_path(path).unwrap();
+        assert!(reopened.unlock(new_pw).is_err());
+        reopened.unlock(old_pw).unwrap();
+        assert_eq!(reopened.get_note(&id).unwrap().title, "later");
+        assert_eq!(reopened.status().idle_lock_secs, DEFAULT_IDLE_LOCK_SECS);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vault_files_are_private_to_their_owner_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let path = home.join("vault.json");
+        let mut vault = Vault::open_path(path.clone()).unwrap();
+        vault.setup("test vault password").unwrap();
+        vault.create_note(None).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&backup_path_for(&path)), 0o600);
+        assert_eq!(mode(&home), 0o700);
     }
 
     #[test]

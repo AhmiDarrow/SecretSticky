@@ -416,8 +416,8 @@ fn every_manager_action() {
     d.type_into(manager, "Confirm new password", "short");
     d.click(manager, "Update password");
     assert!(d.has(manager, "New password must be at least 12 characters."));
+    // The current password is still typed in: only the new one is asked for again.
     let new_pw = "a brand new master password";
-    d.type_into(manager, "Current password", PW);
     d.type_into(manager, "New password", new_pw);
     d.type_into(manager, "Confirm new password", new_pw);
     d.click(manager, "Update password");
@@ -917,6 +917,23 @@ fn write_note(d: &mut Driver, manager: WindowId, color: &str, title: &str, body:
     d.host.advance(Duration::from_millis(500));
     d.frames(2);
     note
+}
+
+/// A note deleted from the manager while its last typing waits to be saved goes away
+/// quietly: the late save finds nothing to write and the manager shows no error.
+#[test]
+fn deleting_a_note_with_unsaved_typing_shows_no_error() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut d, manager) = unlocked(&dir);
+    let note = write_note(&mut d, manager, "yellow", "Doomed", "saved text");
+    d.type_into(note, "Note", " and more");
+    d.show_manager();
+    d.click(manager, "Delete Doomed");
+    d.click(manager, "Delete");
+    assert_eq!(Some(d.st.notes.with(Vec::len)), Some(0), "deleted");
+    d.host.advance(Duration::from_millis(500));
+    d.frames(3);
+    assert_eq!(error_text(&d), None);
 }
 
 /// The keys people expect in a text box and in a notes app, in a note window.

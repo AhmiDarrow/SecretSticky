@@ -15,7 +15,7 @@ use remedy_ui::style::{States, StylePatch};
 use remedy_ui::view::{Align, Decoration};
 use remedy_ui::a11y::{Action, Role, Semantics};
 use remedy_ui::widgets::{self as w, Icon};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::state::{self, COLORS, Debounce, OpenNote, St, fill, ink, is_dark, window_title};
 use crate::vault::{NOTE_DEFAULT_HEIGHT, NOTE_MAX_SIZE, NOTE_MIN_HEIGHT, NOTE_MIN_WIDTH, NoteColor, NoteDto};
@@ -74,7 +74,7 @@ pub fn placement(dto: &NoteDto) -> (f64, f64, f64, f64) {
 }
 
 /// Opens the window for `dto`.
-pub fn open(st: &St, dto: NoteDto) {
+pub fn open(st: &St, mut dto: NoteDto) {
     let id = dto.id.clone();
     let (x, y, width, height) = placement(&dto);
     let lang = st.lang;
@@ -98,10 +98,13 @@ pub fn open(st: &St, dto: NoteDto) {
     let status = Signal::new(None::<(bool, String)>);
     let debounce = Debounce::default();
     let window_slot: Rc<RefCell<Option<remedy_ui::Window>>> = Rc::default();
+    // The vault's message for the last save that failed, while it is unresolved.
+    let failed: Rc<RefCell<Option<String>>> = Rc::default();
 
     // Writes the pending edits; the manager's list and the title bar follow.
     let flush: Rc<dyn Fn() -> bool> = {
         let (st, pending, id, debounce, slot) = (st.clone(), pending.clone(), id.clone(), debounce.clone(), window_slot.clone());
+        let failed = failed.clone();
         Rc::new(move || {
             debounce.cancel();
             let p = pending.borrow().clone();
@@ -116,14 +119,23 @@ pub fn open(st: &St, dto: NoteDto) {
             };
             let r = st.with(|v| v.update_note(&id, take(p.title), take(p.body), p.color, x, y, wd, ht, p.pinned));
             match r {
-                Ok(note) => {
+                Ok(mut note) => {
                     *pending.borrow_mut() = Pending::default();
                     saved.set_if_changed(true);
                     if let Some(win) = slot.borrow().as_ref() {
                         win.set_title(remedy_ui::reactive::untrack(|| window_title(lang, &note.title)));
                     }
+                    // The vault's copy of the saved text is not kept around in memory.
+                    note.title.zeroize();
+                    note.body.zeroize();
                     if status.get_untracked().ok().flatten().is_some_and(|(error, _)| error) {
                         status.set(None);
+                    }
+                    // The manager stops showing this note's save error once a save works.
+                    if let Some(raw) = failed.borrow_mut().take()
+                        && st.error.get_untracked().ok().flatten() == Some(crate::lang::Msg::Error(raw))
+                    {
+                        st.error.set(None);
                     }
                     if list_changed {
                         state::reload_notes(&st);
@@ -134,8 +146,18 @@ pub fn open(st: &St, dto: NoteDto) {
                     state::lock_after_idle(&st);
                     false
                 }
+                // The note was deleted (its window is closing): nothing is left to save.
+                Err(crate::error::AppError::NoteNotFound) => {
+                    *pending.borrow_mut() = Pending::default();
+                    saved.set_if_changed(true);
+                    true
+                }
                 Err(e) => {
-                    status.set(Some((true, e.to_string())));
+                    // In the interface language, as the manager says it.
+                    let raw = e.to_string();
+                    let text = remedy_ui::reactive::untrack(|| crate::lang::localize_error(lang, &raw));
+                    status.set(Some((true, text)));
+                    *failed.borrow_mut() = Some(raw);
                     st.error.set(Some(e.into()));
                     false
                 }
@@ -154,8 +176,9 @@ pub fn open(st: &St, dto: NoteDto) {
     };
 
     let (st2, flush2, schedule2, pending2) = (st.clone(), flush.clone(), schedule.clone(), pending.clone());
-    let body_text = Zeroizing::new(dto.body.clone());
-    let title_text = Zeroizing::new(dto.title.clone());
+    // The text moves into wiped buffers: no second plaintext copy is left behind.
+    let body_text = Zeroizing::new(std::mem::take(&mut dto.body));
+    let title_text = Zeroizing::new(std::mem::take(&mut dto.title));
     drop(dto);
     let window = st.app.open(spec, move |ui, win| {
         let st = st2;
@@ -380,10 +403,10 @@ pub fn open(st: &St, dto: NoteDto) {
                 "note.copyTitle",
                 Box::new(move || {
                     let range = body.selection();
-                    let text = body.value();
+                    let text = Zeroizing::new(body.value());
                     match text.get(range.clone()).filter(|s| !s.is_empty()) {
                         Some(sel) => copy_out(sel.to_owned(), &l.t("note.copiedSelection")),
-                        None => copy_out(text, &l.t("note.copiedBody")),
+                        None => copy_out((*text).clone(), &l.t("note.copiedBody")),
                     }
                 }),
             )

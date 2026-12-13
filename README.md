@@ -110,6 +110,7 @@ Linux:   ~/.local/share/SecretSticky/
 
 - **Encrypted:** note title, note body
 - **Plaintext by design:** window geometry, color id, timestamps (so chrome can restore without unlock content)
+- **Linux:** the data folder SecretSticky creates and the vault files in it are readable by your user only
 
 Durable save path: write + flush temp → snapshot `.bak` → atomic replace into `vault.json` (Windows uses `MoveFileExW` replace-in-place — never delete-then-rename). A crash mid-write must not leave you with zero copies of secrets.
 
